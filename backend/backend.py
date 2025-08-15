@@ -256,7 +256,7 @@ def post_cv():
 
 
     # Appel à l'API Groq
-    api_key = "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"
+    api_key = "mon clet"
     url = "https://api.groq.com/openai/v1/chat/completions"
     prompt = f"""
 Extract the following information from this resume text and return it as a JSON object with the following structure and without any explication just the json without even ```json:
