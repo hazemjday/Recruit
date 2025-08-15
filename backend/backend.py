@@ -10,7 +10,17 @@ logging.basicConfig(level=logging.INFO)
 from flask import Flask, request, jsonify
 from datetime import timedelta
 from sqlalchemy.exc import SQLAlchemyError
+import tempfile
+import easyocr
+import requests as pyrequests
+import json as pyjson
+import fitz
+import json
+from flask_bcrypt import Bcrypt
+from elasticsearch import Elasticsearch
 
+
+es = Elasticsearch("http://elasticsearch:9200")
 app = Flask(__name__)
 CORS(app, origins=["http://localhost:3000"])
 # Connexion à MySQL via variables d’environnement
@@ -27,6 +37,7 @@ app.config['JWT_SECRET_KEY'] = 'votre_cle_secrete'
 app.config['JWT_ACCESS_TOKEN_EXPIRES'] = timedelta(hours=1)
 db = SQLAlchemy(app)
 jwt = JWTManager(app)
+bcrypt = Bcrypt(app)
 
 # Modèle User
 class User(db.Model):
@@ -66,16 +77,8 @@ def register():
         current_user = get_jwt_identity()
         claims = get_jwt() 
         app.logger.info(f"Utilisateur actuel: {current_user}")
-        # Vérification des privilèges admin
-        if claims.get('role') != "admin":
-            app.logger.warning(f"Tentative non autorisée par {current_user}")
-            return jsonify({
-                "msg": "Accès refusé",
-                "error": "admin_privilege_required",
-                "required_role": "admin"
-            }), 403           
+        # Vérification des privilèges admin      
         data = request.get_json()
-
         if not data:
             app.logger.error("Aucune donnée JSON reçue")
             return jsonify({"msg": "Données manquantes"}), 400
@@ -144,10 +147,7 @@ def register():
 @app.route('/login', methods=['POST'])
 def login():
     try:
-        # Initialisation logging
         app.logger.info(f"\n{'='*50}\nNouvelle tentative de login ")
-        
-        # Récupération des données
         data = request.get_json()
         if not data:
             app.logger.error("Aucune donnée JSON reçue")
@@ -156,8 +156,6 @@ def login():
         username = data.get('username')
         password = data.get('password')
         app.logger.info(f"Tentative de connexion pour: {username}")
-
-        # Validation des champs
         if not username or not password:
             app.logger.warning("Champs manquants")
             return jsonify({"msg": "Nom d'utilisateur et mot de passe requis"}), 400
@@ -200,82 +198,6 @@ def login():
         }), 500
 
 
-# avoir tous les utulisateurs
-
-@app.route('/users', methods=['GET'])
-@jwt_required()
-def get_users():
-    try:
-        # Vérifier si l'utilisateur est un administrateur
-        current_user = get_jwt_identity()
-        claims = get_jwt()
-        if claims.get('role') != "admin":
-            app.logger.warning(f"Tentative non autorisée par {current_user}")
-            return jsonify({
-                "msg": "Accès refusé",
-                "error": "admin_privilege_required",
-                "required_role": "admin"
-            }), 403
-
-        # Récupérer tous les utilisateurs
-        users = User.query.all()
-        user_data = [
-            {
-                "id": user.id,
-                "username": user.username,
-                "role": user.role,
-            }
-            for user in users
-        ]
-
-        return jsonify(user_data), 200
-
-    except Exception as e:
-        app.logger.error(f"Erreur lors de la récupération des utilisateurs: {str(e)}")
-        return jsonify({"msg": "Erreur lors de la récupération des utilisateurs", "error": str(e)}), 500
-
-
-
-@app.route('/users/<int:user_id>', methods=['DELETE'])
-@jwt_required()
-def delete_user(user_id):
-    try:
-        current_user = get_jwt_identity()
-        claims = get_jwt()
-        if claims.get('role') != "admin":
-            app.logger.warning(f"Tentative non autorisée par {current_user}")
-            return jsonify({
-                "msg": "Accès refusé",
-                "error": "admin_privilege_required",
-                "required_role": "admin"
-            }), 403
-
-        # Rechercher l'utilisateur à supprimer
-        user = User.query.get(user_id)
-        if not user:
-            app.logger.warning(f"Utilisateur avec ID {user_id} non trouvé")
-            return jsonify({"msg": "Utilisateur non trouvé"}), 404
-
-        # Supprimer l'utilisateur
-        db.session.delete(user)
-        db.session.commit()
-
-        app.logger.info(f"Utilisateur avec ID {user_id} supprimé par {current_user}")
-        return jsonify({"msg": "Utilisateur supprimé avec succès"}), 200
-
-    except Exception as e:
-        db.session.rollback()
-        app.logger.error(f"Erreur lors de la suppression de l'utilisateur : {str(e)}", exc_info=True)
-        return jsonify({"msg": "Erreur interne du serveur", "error": str(e)}), 500
-    
-
-
-from flask_bcrypt import Bcrypt
-
-bcrypt = Bcrypt(app)  # Initialise Bcrypt
-
-# ... tes autres imports + config Flask + modèle User ...
-
 def create_admin_user():
     """Créer un utilisateur admin s'il n'existe pas déjà."""
     with app.app_context():
@@ -291,6 +213,181 @@ def create_admin_user():
             db.session.add(new_admin)
             db.session.commit()
             app.logger.info(f"Admin '{admin_username}' créé avec succès.")
+
+
+@app.route('/post', methods=['POST'])
+@jwt_required()
+def post_cv():
+    # Vérifier la présence du fichier
+    if 'file' not in request.files:
+        return jsonify({'error': 'Aucun fichier reçu'}), 400
+    file = request.files['file']
+    experiance = request.form.get('experiance', '')
+    mail = request.form.get('mail', '')
+    experiance = int(experiance)
+    role = request.form.get('role', '')
+
+    # Sauvegarder temporairement le fichier
+    with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp:
+        file.save(tmp.name)
+        pdf_path = tmp.name
+    all_results = []
+    try:
+        doc = fitz.open(pdf_path)
+        reader = easyocr.Reader(['en'], gpu=False)  
+        for page_num in range(len(doc)):
+            page = doc[page_num]
+            # Sauvegarder chaque page en PNG temporaire
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.png') as img_tmp:
+                pix = page.get_pixmap(dpi=300)
+                pix.save(img_tmp.name)
+                # OCR sur l'image
+                result = reader.readtext(img_tmp.name, detail=0)
+                all_results.extend(result)
+                os.remove(img_tmp.name)
+        doc.close()
+        os.remove(pdf_path)
+        text = ' '.join(all_results)
+        logging.info(f"Texte extrait: {text[:100]}...")  
+    except Exception as e:
+        os.remove(pdf_path)
+        return jsonify({'error': f'OCR error: {str(e)}'}), 500
+
+
+
+    # Appel à l'API Groq
+    api_key = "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"
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    prompt = f"""
+Extract the following information from this resume text and return it as a JSON object with the following structure and without any explication just the json without even ```json:
+- name (full name of the candidate)
+- work_experience (list of experiences with job title, company, period, location, and responsibilities) 
+- internships (list like work experience)
+- certificates (list of certificate names with issuer and year if available)
+- education (list of degrees/diplomas with institution and year)
+- skills (list of key skills)
+
+Resume text:
+{text}
+
+Respond only with valid JSON.
+"""
+    payload = {
+        "model": "meta-llama/llama-4-scout-17b-16e-instruct",
+        "messages": [
+            {"role": "user", "content": prompt}
+        ]
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {api_key}"
+    }
+    try:
+        response = pyrequests.post(url, headers=headers, json=payload)
+        if not response.ok:
+            return jsonify({'error': f'Groq API error: {response.status_code} {response.text}'}), 500
+        content = response.json()["choices"][0]["message"]["content"]
+        # Parser le JSON
+        try:
+            parsed_result = pyjson.loads(content)
+        except pyjson.JSONDecodeError:
+            return jsonify({'error': 'Réponse Groq non JSON', 'raw': content}), 500
+    except Exception as e:
+        return jsonify({'error': f'Erreur appel Groq: {str(e)}'}), 500
+    
+
+    # Ajouter experiance et role dans le JSON
+    parsed_result['experiance'] = experiance
+    parsed_result['role'] = role
+    parsed_result['email'] = mail
+    try:
+        es.index(
+         index="postule",   
+         document=parsed_result
+        )
+        app.logger.info(f"success")
+    except Exception as e:
+        app.logger.error(f"Erreur insertion Elasticsearch: {e}")
+    return jsonify(parsed_result)
+
+
+@jwt_required()
+@app.route('/search_cv', methods=['POST'])
+def search_cv():
+    data = request.json
+
+    # Récupérer les champs envoyés par le user
+    role = data.get('role', '')
+    work_experience = data.get('work_experience', '')
+    internships = data.get('internships', '')
+    certificates = data.get('certificates', '')
+    education = data.get('education', '')
+    skills = data.get('skills', '')
+    experiance = int(data.get('experiance', 0))  # numérique
+
+    # Construction de la requête avec scoring pondéré
+    query = {
+        "bool": {
+            "should": [],
+            "minimum_should_match": 1  # au moins un champ doit matcher
+        }
+    }
+
+    # Pondérations : plus le boost est élevé, plus ça influence le score final
+    if role:
+        query['bool']['should'].append({
+            "match": {"role": {"query": role, "boost": 1.5}}
+        })
+    if work_experience:
+        query['bool']['should'].append({
+            "match": {"work_experience": {"query": work_experience, "boost": 2}}
+        })
+    if internships:
+        query['bool']['should'].append({
+            "match": {"internships": {"query": internships, "boost": 1}}
+        })
+    if certificates:
+        query['bool']['should'].append({
+            "match": {"certificates": {"query": certificates, "boost": 0.5}}
+        })
+    if education:
+        query['bool']['should'].append({
+            "match": {"education": {"query": education, "boost": 1.2}}
+        })
+    if skills:
+        query['bool']['should'].append({
+            "match": {"skills": {"query": skills, "boost": 1.1}}
+        })
+
+    # Expérience : on peut la traiter comme un filtre + booster
+    if experiance:
+        query['bool']['should'].append({
+            "range": {"experiance": {"gte": experiance, "boost": 1}}
+        })
+
+    # Requête ES
+    results = es.search(
+        index="postule",
+        query=query,
+        _source=["email", "role", "skills", "education", "certificates", "work_experience", "internships", "experiance"],
+        size=3
+    )
+
+    hits = results['hits']['hits']
+
+    # Retourner résultats avec le score pour debug
+    return jsonify([
+        {
+            **hit['_source'],
+            "score": hit['_score']
+        }
+        for hit in hits
+    ])
+
+
+
+
+
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)

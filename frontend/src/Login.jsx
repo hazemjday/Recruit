@@ -27,7 +27,7 @@ function LoginForm() {
       
       // Redirection basée sur le rôle
       if (res.data.user.role === 'admin') {
-        navigate('/admin');
+        navigate('/subscribe');
       } else {
         navigate('/client');
       }
@@ -41,11 +41,7 @@ function LoginForm() {
  
 };
 
- const handleLogout = () => {
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-  navigate('/'); // ou la route de ton choix
-  };
+
 
   return (
     <div className="min-h-screen justify-center flex flex-col items-center  bg-indigo-600 p-4">
@@ -95,12 +91,6 @@ function LoginForm() {
         <a href="/register" className="text-indigo-600 hover:underline ml-1">Créer un compte</a>
       </p>
 
-      <button 
-      onClick={handleLogout}
-    className="w-full py-3 px-6 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg transition duration-200 transform hover:-translate-y-1 shadow-md hover:shadow-lg"
-  >
-    Déconnecter
-  </button>
 </form>
     </div>
   );

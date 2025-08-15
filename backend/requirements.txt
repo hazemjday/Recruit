@@ -5,3 +5,6 @@ flask_cors
 flask_bcrypt
 pymysql
 cryptography
+pymupdf
+requests
+easyocr

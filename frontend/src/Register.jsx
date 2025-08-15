@@ -3,14 +3,6 @@ import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 
 function Register() {
-
-  useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (!token) {
-      alert("Vous n'êtes pas connecté");
-      navigate('/');
-    }
-  }, []);
   //elements a enregistrer
   const [formData, setFormData] = useState({
     username: '',
@@ -70,7 +62,7 @@ function Register() {
       );
       
       // Succès
-      navigate('/users', {
+      navigate('/', {
         state: { 
           success: `Utilisateur ${response.data.user.username} créé avec succès!`,
           newUser: response.data.user
